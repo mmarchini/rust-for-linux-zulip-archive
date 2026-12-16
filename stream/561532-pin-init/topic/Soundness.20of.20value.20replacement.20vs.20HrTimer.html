@@ -1,0 +1,63 @@
+<html>
+<head><meta charset="utf-8"><title>Soundness of value replacement vs HrTimer · pin-init · Zulip Chat Archive</title></head>
+<h2>Stream: <a href="http://mmarchini.me/rust-for-linux-zulip-archive/stream/561532-pin-init/index.html">pin-init</a></h2>
+<h3>Topic: <a href="http://mmarchini.me/rust-for-linux-zulip-archive/stream/561532-pin-init/topic/Soundness.20of.20value.20replacement.20vs.20HrTimer.html">Soundness of value replacement vs HrTimer</a></h3>
+
+<hr>
+
+<base href="https://rust-for-linux.zulipchat.com">
+
+<head><link href="http://mmarchini.me/rust-for-linux-zulip-archive/style.css" rel="stylesheet"></head>
+
+<a name="650447153"></a>
+<h4><a href="https://rust-for-linux.zulipchat.com#narrow/stream/561532-pin-init/topic/Soundness%20of%20value%20replacement%20vs%20HrTimer/near/650447153" class="zl"><img src="http://mmarchini.me/rust-for-linux-zulip-archive/assets/img/zulip.svg" alt="view this post on Zulip" style="width:20px;height:20px;"></a> Gary Guo <a href="http://mmarchini.me/rust-for-linux-zulip-archive/stream/561532-pin-init/topic/Soundness.20of.20value.20replacement.20vs.20HrTimer.html#650447153">(Dec 15 2026 at 17:00)</a>:</h4>
+<p>Danilo asked me about adding a way to make <code>Option</code> work. For it to be useful, an useful operation to to do re-initialize (so you can switch from <code>None</code> to <code>Some</code>).</p>
+<p>I sketched down the following API:</p>
+<div class="codehilite" data-code-language="Rust"><pre><span></span><code><span class="sd">/// Reinitialize a pinned mutable referenced in-place.</span>
+<span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">reinit</span><span class="o">&lt;</span><span class="n">T</span><span class="p">,</span><span class="w"> </span><span class="n">I</span><span class="o">&gt;</span><span class="p">(</span><span class="n">this</span><span class="p">:</span><span class="w"> </span><span class="nc">Pin</span><span class="o">&lt;&amp;</span><span class="k">mut</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">init</span><span class="p">:</span><span class="w"> </span><span class="nc">I</span><span class="p">)</span><span class="w"> </span><span class="k">where</span><span class="w"> </span><span class="n">I</span><span class="p">:</span><span class="w"> </span><span class="nc">PinInit</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">..</span><span class="p">.</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<p>Which is basically the pin-init version of <code>Pin::set</code>.</p>
+<p>However, I think there is a soundness conflict between this API and hrtimer. Because you could</p>
+<div class="codehilite" data-code-language="Rust"><pre><span></span><code><span class="k">impl</span><span class="w"> </span><span class="n">Foo</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">impl</span><span class="w"> </span><span class="n">PinInit</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">pin_init</span><span class="o">!</span><span class="p">(</span><span class="bp">Self</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">timer</span><span class="w"> </span><span class="o">&lt;-</span><span class="w"> </span><span class="n">HrTimer</span><span class="p">::</span><span class="n">new</span><span class="p">(),</span>
+<span class="w">        </span><span class="p">})</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">impl</span><span class="w"> </span><span class="n">HrTimerCallback</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">Foo</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">type</span><span class="w"> </span><span class="nc">Pointer</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Pin</span><span class="o">&lt;</span><span class="n">KBox</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">run</span><span class="p">(</span><span class="n">this</span><span class="p">:</span><span class="w"> </span><span class="nc">Pin</span><span class="o">&lt;&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="nc">HrTimerCallbackContext</span><span class="o">&lt;'</span><span class="nb">_</span><span class="p">,</span><span class="w"> </span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">HrTimerRestart</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">pin_init</span><span class="p">::</span><span class="n">reinit</span><span class="p">(</span><span class="n">this</span><span class="p">.</span><span class="n">project</span><span class="p">().</span><span class="n">timer</span><span class="p">,</span><span class="w"> </span><span class="n">pin_init</span><span class="o">!</span><span class="p">(</span><span class="bp">Self</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="c1">// The hrtimer is dropped already!</span>
+<span class="w">            </span><span class="n">_</span><span class="p">:</span><span class="w"> </span><span class="nc">ctx</span><span class="p">.</span><span class="n">forward_now</span><span class="p">(),</span>
+<span class="w">            </span><span class="n">timer</span><span class="w"> </span><span class="o">&lt;-</span><span class="w"> </span><span class="n">HrTimer</span><span class="p">::</span><span class="n">new</span><span class="p">(),</span>
+<span class="w">        </span><span class="p">})</span>
+<span class="w">        </span><span class="n">HrTimerRestart</span><span class="p">::</span><span class="n">NoRestart</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>Currently this is okayish because there's no way to construct a value that embeds <code>HrTimer</code>, so you cannot call <code>Pin::set</code>.</p>
+<p>On surface this is soundness conflict between two otherwise individually sound design. However I think the deeper question is <em>what does it even mean to have <code>Pin&lt;&amp;mut T&gt;</code></em>? The Rust <a href="https://rust.docs.kernel.org/next/core/pin/index.html#what-is-pinning">pinning guarantee</a> only guarantees it until the drop is called, and in hrtimer's case, <code>drop</code> does nothing. It's also a simpler mention model, where <code>Pin&lt;&amp;mut Self&gt;</code> means that _conceptually_ I'm the uniquely owning this; other pointers are not observable and will be gone when I drop the value.</p>
+<p>I <em>think</em> for hrtimer there's an API design to fix it -- put the data that callback needs to access to be inside the <code>HrTimer</code> iself, so <code>HrTimer&lt;T&gt;</code>. This is more or less the registration pattern we're seeing now everywhere in the driver model. I think hrtimer is the only user that currently requires that -- for <code>ListArc</code>, access to field done via <code>ListArcField</code>.</p>
+<p>However I did realize that if value replacement is to be allowed, then our design about reading <code>Rcu&lt;P&gt;</code> from <code>Mutex</code> is going to be difficult to work. If <code>Mutex&lt;Foo&gt;</code> still gives out <code>Pin&lt;&amp;mut Foo&gt;</code>, then even if <code>&amp;mut Rcu&lt;P&gt;</code> only allows access through RCU primitives, you can still replace it with a copy by re-initializing it.</p>
+<p><span class="user-mention" data-user-id="546447">@Benno Lossin</span> <span class="user-mention" data-user-id="498029">@Andreas Hindborg</span> <span class="user-mention" data-user-id="671004">@Danilo Krummrich</span> <span class="user-mention" data-user-id="411647">@Boqun Feng</span></p>
+
+
+
+<a name="650447878"></a>
+<h4><a href="https://rust-for-linux.zulipchat.com#narrow/stream/561532-pin-init/topic/Soundness%20of%20value%20replacement%20vs%20HrTimer/near/650447878" class="zl"><img src="http://mmarchini.me/rust-for-linux-zulip-archive/assets/img/zulip.svg" alt="view this post on Zulip" style="width:20px;height:20px;"></a> Gary Guo <a href="http://mmarchini.me/rust-for-linux-zulip-archive/stream/561532-pin-init/topic/Soundness.20of.20value.20replacement.20vs.20HrTimer.html#650447878">(Dec 15 2026 at 17:02)</a>:</h4>
+<p>Also <span class="user-mention" data-user-id="519727">@Alice Ryhl</span>, this is related to the <code>Pin::set</code> soundness that we discussed during Kangrejos</p>
+
+
+
+<a name="650517198"></a>
+<h4><a href="https://rust-for-linux.zulipchat.com#narrow/stream/561532-pin-init/topic/Soundness%20of%20value%20replacement%20vs%20HrTimer/near/650517198" class="zl"><img src="http://mmarchini.me/rust-for-linux-zulip-archive/assets/img/zulip.svg" alt="view this post on Zulip" style="width:20px;height:20px;"></a> Andreas Hindborg <a href="http://mmarchini.me/rust-for-linux-zulip-archive/stream/561532-pin-init/topic/Soundness.20of.20value.20replacement.20vs.20HrTimer.html#650517198">(Dec 15 2026 at 21:02)</a>:</h4>
+<p>I guess embedding data reference in the timer could work. It would require some changes in downstream rnull though.</p>
+
+
+
+<hr><p>Last updated: Dec 16 2026 at 04:07 UTC</p>
+</html>
